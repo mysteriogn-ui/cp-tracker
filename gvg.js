@@ -8,8 +8,10 @@ const dirs=[[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
 for(const c of cells)c.neighbors=dirs.map(([q,r])=>byKey.get(key(c.q+q,c.r+r))).filter(Boolean).map(n=>n.id);
 function nearest(x,y){let best=null,d=Infinity;for(const c of cells){const v=(c.x-x)**2+(c.y-y)**2;if(v<d){best=c;d=v}}return best;}
 // Coordinates hand-transcribed from the supplied map, in the enlarged reference view.
-const reference={base:[[449,33],[576,33],[830,33],[300,119],[978,119],[152,204],[1126,204],[1189,485],[89,656],[152,766],[1126,766],[1063,876],[279,986],[999,986],[851,1072],[702,1158]],t1:[[512,190],[766,190],[385,264],[893,264],[258,337],[1020,337],[258,484],[1020,484],[258,630],[1020,630],[385,850],[893,850],[512,924],[766,924],[639,997]],t2:[[639,385],[491,495],[787,495],[555,679],[724,679]],t3:[[639,557]],heal:[[491,203],[872,252],[385,412],[893,412],[639,362],[597,534],[258,656],[745,693],[915,839],[639,852],[491,913]],blocked:[[406,424],[872,424],[639,828]]};
+const reference={base:[[449,33],[576,33],[830,33],[300,119],[978,119],[152,204],[1126,204],[1189,485],[89,656],[152,766],[1126,766],[1063,876],[279,986],[999,986],[851,1072],[702,1158]],t1:[[512,190],[766,190],[385,264],[893,264],[258,337],[1020,337],[258,484],[1020,484],[258,630],[1020,630],[385,850],[893,850],[512,924],[766,924],[639,997]],t2:[[639,385],[491,495],[787,495],[555,679],[724,679]],t3:[[639,557]],heal:[[491,203],[872,252],[385,412],[893,412],[639,362],[597,534],[258,656],[745,693],[915,839],[639,852],[491,913],[406,424],[872,424],[639,828]]};
 for(const [type,locations] of Object.entries(reference))for(const [x,y] of locations){const c=nearest(x*W/1273,y*H/1183);c.type=type;c.points=({t1:1000,t2:2000,t3:3000})[type]||0;}
+// The grey no-entry markers form a radius-11 hex ring around the centre.
+for(const c of cells)if(Math.max(Math.abs(c.q),Math.abs(c.r),Math.abs(c.q+c.r))===11&&c.type!=='heal'){c.type='blocked';c.points=0;}
 const bases=cells.filter(c=>c.type==='base'), towers=cells.filter(c=>c.points), colors=['#ff526b','#36baff','#70ef85','#ffd044','#ba83ff','#ff9a45','#40e5d4','#f58ed2'];
 let orgs=[],plans=[],image=new Image(),loaded=false;
 image.onload=()=>{loaded=true;paint()};image.onerror=()=>{$('gvgStatus').textContent='Map image could not be loaded.'};image.src='gvg-map.png';
