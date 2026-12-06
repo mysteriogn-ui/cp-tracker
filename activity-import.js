@@ -19,12 +19,24 @@ function match(r,ps,aliases){
  const readings=[r.name,r.paddle_name].map(short), variants=readings.flatMap(x=>x.split(' / ')).filter(Boolean);
  const namesFor=p=>[p.name,...aliases.filter(a=>String(a.player_id)===String(p.id)).map(a=>a.alias_key)];
  const exact=s=>{const k=norm(s),c=clan(s);return new Set(ps.filter(p=>k&&namesFor(p).some(n=>norm(n)===k||(c.length>=3&&clan(n)===c))).map(p=>String(p.id)))};
- const a=exact(readings[0]),b=exact(readings[1]);const common=[...a].filter(x=>b.has(x));
+ const a=new Set(readings[0].split(' / ').flatMap(v=>[...exact(v)])),b=exact(readings[1]);const common=[...a].filter(x=>b.has(x));
  const stale=aliases.some(x=>!ps.some(p=>String(p.id)===String(x.player_id))&&variants.some(s=>norm(s)&& (norm(s)===norm(x.alias_key)||(clan(s).length>=3&&clan(s)===clan(x.alias_key)))));
- const good=!stale&&a.size===1&&b.size===1&&common.length===1&&clan(readings[0])===clan(readings[1])&&Number(r.paddle_name_confidence)>=.85&&!readings.some(s=>s.includes(' / ')||/^[o0q]{5,}$/.test(norm(s)));
+ const good=!stale&&a.size===1&&b.size===1&&common.length===1&&readings[0].split(' / ').some(v=>clan(v)===clan(readings[1]))&&Number(r.paddle_name_confidence)>=.85&&!readings.some(s=>/^[o0q]{5,}$/.test(clan(s)));
  const exactIds=new Set(variants.flatMap(s=>[...exact(s)]));
  const suggestions=ps.map(p=>({id:String(p.id),name:p.name,rating:exactIds.has(String(p.id))?100:Math.round(95*Math.max(0,...variants.flatMap(s=>namesFor(p).map(n=>similarity(s,n)))))})).filter(p=>p.rating>=35).sort((a,b)=>b.rating-a.rating||a.name.localeCompare(b.name)).slice(0,5);
  return {pid:good?common[0]:'',suggested:good,suggestions};
+}
+// Corrections are suggestions, never eligible for bulk approval.
+function numerical(r,all){
+ const rank=short(r.rank),p=short(r.paddle_rank),score=short(r.verified_score);
+ const rankOK=digits(rank,1,10000)&&rank===p&&Number(r.paddle_rank_confidence)>=.9;
+ const scoreOK=digits(score,0,999999999999)&&score===r.score&&score===r.paddle_score&&Number(r.paddle_confidence)>=.9;
+ let proposedRank=rank,proposedScore=score;
+ const neighbours=all.filter(x=>x!==r&&x.file===r.file&&Math.abs(Number(x.row)-Number(r.row))===1&&digits(x.rank,1,10000)&&x.rank===x.paddle_rank&&Number(x.paddle_rank_confidence)>=.9);
+ const expected=new Set(neighbours.map(x=>Number(x.rank)+Number(r.row)-Number(x.row)));
+ if(!rankOK&&expected.size===1){const n=String([...expected][0]);if(digits(n,1,10000)&&(p===n||(p==='K'+n&&n==='1')))proposedRank=n;}
+ if(!scoreOK&&digits(r.paddle_score,0,999999999999)&&r.paddle_score===r.opencv_score&&Number(r.paddle_confidence)>=.9)proposedScore=r.paddle_score;
+ return {rank:proposedRank,score:proposedScore,rankOK,scoreOK};
 }
 function clear(){epoch++;batch=null;$('importRows').replaceChildren();$('importWarnings').textContent='';$('importFile').value='';$('importOverwrite').checked=false;$('importPartial').checked=false;$('importPendingOnly').checked=false;$('importTeam').disabled=$('importDate').disabled=false;status('');}
 window.activityImportClear=clear;
@@ -49,8 +61,9 @@ function render(){stickyOffset();
  for(const r of batch.rows){
   if($('importPendingOnly').checked&&(r.approved||r.ignore))continue;
   const card=el('div',undefined,'groupcard');card.style.margin='10px 0';if(r.ignore)card.style.opacity='.6';
-  const img=el('img');if(validImage(r.image)){img.src='data:image/png;base64,'+r.image;img.style.cssText='display:block;width:100%;max-width:850px';img.alt='Original OCR row';card.append(img)}
-  card.append(el('p',`${r.file} · row ${r.row} · Tesseract: ${r.name} · Paddle: ${r.paddle_name||'?'}`),el('small',`Rank readings: ${r.ocrRank||'?'} / ${r.paddle_rank||'?'} · Score readings: ${r.ocrScore||'?'} / ${r.paddle_score||'?'} · ${r.warnings.join(' · ')}`,'muted'));
+  const img=el('img');if(validImage(r.image)){img.src='data:image/png;base64,'+r.image;img.style.cssText='display:block;width:100%;max-width:1000px';img.alt='Original OCR row';card.append(img)}
+  card.append(el('p',`${r.file} · row ${r.row} · Tesseract: ${r.name} · Paddle: ${r.paddle_name||'?'}`),el('small',`Rank readings: ${r.ocrRank||'?'} / ${r.paddle_rank||'?'} · Score readings: ${r.ocrScore||'?'} / ${r.paddle_score||'?'} · OpenCV: ${r.opencv_score||'?'} · ${r.warnings.join(' · ')}`,'muted'));
+  if(r.blockers.length)card.append(el('p',r.blockers.join(' · '),'warn'));
   if(r.suggestions.length)card.append(el('p','Suggested: '+r.suggestions.map(p=>`${p.name} (${p.rating})`).join(' · '),'muted'));
   const bar=el('div',undefined,'toolbar');const rank=el('input'),score=el('input'),sel=el('select'),search=el('input'),ok=el('input'),ignore=el('input');rank.type=score.type='number';rank.min='1';rank.max='10000';score.min='0';score.max='999999999999';rank.step=score.step='1';rank.value=r.rank;score.value=r.score;rank.style.width=score.style.width='100px';search.placeholder='Search player';
   const options=()=>{sel.replaceChildren();const blank=el('option','Choose player');blank.value='';sel.append(blank);const order=new Map(r.suggestions.map((s,i)=>[s.id,i]));for(const p of pool().filter(p=>String(p.id)===r.pid||p.name.toLowerCase().includes(search.value.toLowerCase())).sort((a,b)=>(order.get(String(a.id))??100)-(order.get(String(b.id))??100)||a.name.localeCompare(b.name))){const o=el('option',p.name);o.value=String(p.id);sel.append(o)}sel.value=r.pid};options();search.oninput=options;ok.type=ignore.type='checkbox';ok.checked=r.approved;ignore.checked=r.ignore;
@@ -73,8 +86,12 @@ $('importLoad').onclick=async()=>{
   if(!Array.isArray(aliases))throw Error('Alias lookup unavailable');if(token!==epoch||gen!==generation||!admin)return;
   const ps=players.filter(p=>p.team===team),week=monday(new Date(date+'T12:00:00Z'));
   const rows=x.rows.map(r=>{
-   const m=match(r,ps,aliases),rank=short(r.rank),score=short(r.verified_score),warn=Array.isArray(r.warnings)?r.warnings.slice(0,20).map(short):['Missing OCR warnings metadata'];if(!validImage(r.image))warn.push('Original row image missing — compare with source manually');
-   return {file:short(r.file),row:short(r.row),name:short(r.name),paddle_name:short(r.paddle_name),paddle_rank:short(r.paddle_rank),paddle_score:short(r.paddle_score),image:r.image,ocrRank:rank,ocrScore:short(r.score),warnings:warn,...m,rank,score,approved:false,ignore:false,suggested:m.suggested&&rank===r.paddle_rank&&digits(rank,1,10000)&&Number(r.paddle_rank_confidence)>=.9&&digits(score,0,999999999999)&&score===r.score&&r.score===r.paddle_score&&Number(r.paddle_confidence)>=.9&&!warn.length};
+   const m=match(r,ps,aliases),n=numerical(r,x.rows),warn=Array.isArray(r.warnings)?r.warnings.slice(0,20).map(short):['Missing OCR warnings metadata'];if(!validImage(r.image))warn.push('Original row image missing — compare with source manually');
+   const blockers=warn.filter(w=>!(w==='Name readings differ'&&m.suggested));
+   if(!m.suggested)blockers.push('Identity needs confirmation');
+   if(!n.rankOK)blockers.push('Rank needs confirmation'+(n.rank!==r.rank?' — suggested '+n.rank:''));
+   if(!n.scoreOK)blockers.push('Score needs confirmation'+(n.score?' — suggested '+n.score:''));
+   return {file:short(r.file),row:short(r.row),name:short(r.name),paddle_name:short(r.paddle_name),paddle_rank:short(r.paddle_rank),paddle_score:short(r.paddle_score),opencv_score:short(r.opencv_score),image:r.image,ocrRank:short(r.rank),ocrScore:short(r.score),warnings:warn,blockers,...m,rank:n.rank,score:n.score,approved:false,ignore:false,suggested:m.suggested&&n.rankOK&&n.scoreOK&&!blockers.length};
   });
   rows.sort((a,b)=>(digits(a.rank,1,10000)?Number(a.rank):Infinity)-(digits(b.rank,1,10000)?Number(b.rank):Infinity));
   $('importPendingOnly').checked=false;
