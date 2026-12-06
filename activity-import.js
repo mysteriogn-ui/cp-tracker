@@ -118,6 +118,7 @@ async function loadImport(fromDiscord=false){
  if(!admin||busy)return;if(batch&&!confirm('Replace the current review? Unsaved approvals will be lost.'))return;
  const f=$('importFile').files[0],team=$('importTeam').value,date=$('importDate').value;
  if((!fromDiscord&&(!f||f.size>35e6))||!['divinity','wannabe_whales'].includes(team)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||new Date(date+'T12:00:00Z').getUTCDay()!==6||date<'2026-12-05'||date>addDays(reportingKey(),5))return status('Select an import file (max 35 MB) and a completed Saturday report, 5 Dec 2026 or later.');
+ if(typeof inactiveWeek==='function'&&inactiveWeek(team,'weekly',monday(new Date(date+'T12:00:00Z'))))return status('Inactive week — imports are disabled.');
  const token=++epoch,gen=generation;
  try{
   const x=fromDiscord?await discordImport(team,date,token,gen):JSON.parse(await f.text());if(!Array.isArray(x.rows)||!x.rows.length||x.rows.length>500||x.rows.some(r=>!r||typeof r!=='object'||Array.isArray(r)))throw Error('Invalid import file');
@@ -146,6 +147,7 @@ $('importPublish').onclick=async()=>{
  if(!batch||busy||!admin)return;const b=batch,rs=b.rows.filter(r=>!r.ignore),ids=rs.map(r=>r.pid),ranks=rs.map(r=>Number(r.rank)),valid=new Set(pool().map(p=>String(p.id)));
  if(!rs.length||rs.some(r=>!r.approved||!valid.has(r.pid)||!Object.hasOwn(b.original,r.pid)||!digits(r.rank,1,10000)||!digits(r.score,0,999999999999))||new Set(ids).size!==ids.length||new Set(ranks).size!==ranks.length)return status('Approve valid unique ranks and players; resolve duplicates before publishing.');
  if(warnings().length&&!$('importPartial').checked)return status('Review and acknowledge completeness warnings.');
+ if(typeof inactiveWeek==='function'&&inactiveWeek(b.team,'weekly',b.week))return status('Inactive week — publication disabled.');
  const writes=rs.map(r=>({player_id:r.pid,week_start:b.week,activity:Number(r.score)})),expected=Object.fromEntries(ids.map(id=>[id,b.original[id]])),overwrite=$('importOverwrite').checked;
  const changes=writes.filter(r=>expected[r.player_id]!==null&&expected[r.player_id]!==r.activity);if(changes.length&&!overwrite)return status('Existing scores differ. Enable overwrite only if intentional.');
  if(!confirm(`Publish ${writes.length} scores for ${b.team}, report ${b.date}? ${changes.length} existing scores change. Confirm the screenshots belong to this organisation and report. Missing players remain unchanged.\n`+writes.map(r=>`${pool().find(p=>String(p.id)===r.player_id).name}: ${expected[r.player_id]??'unrecorded'} → ${r.activity}`).join('\n')))return;
