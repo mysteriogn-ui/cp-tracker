@@ -26,7 +26,7 @@ function match(r,ps,aliases){
  const suggestions=ps.map(p=>({id:String(p.id),name:p.name,rating:exactIds.has(String(p.id))?100:Math.round(95*Math.max(0,...variants.flatMap(s=>namesFor(p).map(n=>similarity(s,n)))))})).filter(p=>p.rating>=35).sort((a,b)=>b.rating-a.rating||a.name.localeCompare(b.name)).slice(0,5);
  return {pid:good?common[0]:'',suggested:good,suggestions};
 }
-function clear(){epoch++;batch=null;$('importRows').replaceChildren();$('importWarnings').textContent='';$('importFile').value='';$('importOverwrite').checked=false;$('importPartial').checked=false;$('importTeam').disabled=$('importDate').disabled=false;status('');}
+function clear(){epoch++;batch=null;$('importRows').replaceChildren();$('importWarnings').textContent='';$('importFile').value='';$('importOverwrite').checked=false;$('importPartial').checked=false;$('importPendingOnly').checked=false;$('importTeam').disabled=$('importDate').disabled=false;status('');}
 window.activityImportClear=clear;
 window.activityImportAccess=()=>{$('importTab').hidden=!admin;if(!admin&&batch)clear();if(!admin&&activeTab==='import')$('importPanel').hidden=true;};
 $('importDate').value=addDays(reportingKey(),5);
@@ -40,10 +40,14 @@ function warnings(){
  const missing=pool().filter(p=>!ids.has(String(p.id)));if(missing.length)out.push('Missing roster players (unchanged): '+missing.map(p=>p.name).join(', '));
  return out;
 }
-function summary(){if(!batch)return;const live=batch.rows.filter(r=>!r.ignore);status(`${batch.team} · report ${batch.date} · ${live.filter(r=>r.approved).length}/${live.length} approved · ${batch.rows.length-live.length} ignored`);$('importWarnings').textContent=warnings().join('\n');}
-function render(){
+function summary(){if(!batch)return;const live=batch.rows.filter(r=>!r.ignore);status(`${batch.team} · report ${batch.date} · ${live.filter(r=>r.approved).length}/${live.length} approved · ${live.filter(r=>!r.approved).length} pending · ${batch.rows.length-live.length} ignored`);$('importWarnings').textContent=warnings().join('\n');}
+function stickyOffset(){const bar=document.querySelector('.weekbar');$('importActions').style.setProperty('--import-sticky-top',bar?`${bar.offsetHeight}px`:'0px');}
+window.addEventListener('resize',stickyOffset);
+$('importPendingOnly').onchange=()=>render();
+function render(){stickyOffset();
  const root=$('importRows');root.replaceChildren();if(!batch)return;
  for(const r of batch.rows){
+  if($('importPendingOnly').checked&&(r.approved||r.ignore))continue;
   const card=el('div',undefined,'groupcard');card.style.margin='10px 0';if(r.ignore)card.style.opacity='.6';
   const img=el('img');if(validImage(r.image)){img.src='data:image/png;base64,'+r.image;img.style.cssText='display:block;width:100%;max-width:850px';img.alt='Original OCR row';card.append(img)}
   card.append(el('p',`${r.file} · row ${r.row} · Tesseract: ${r.name} · Paddle: ${r.paddle_name||'?'}`),el('small',`Rank readings: ${r.ocrRank||'?'} / ${r.paddle_rank||'?'} · Score readings: ${r.ocrScore||'?'} / ${r.paddle_score||'?'} · ${r.warnings.join(' · ')}`,'muted'));
@@ -52,7 +56,7 @@ function render(){
   const options=()=>{sel.replaceChildren();const blank=el('option','Choose player');blank.value='';sel.append(blank);const order=new Map(r.suggestions.map((s,i)=>[s.id,i]));for(const p of pool().filter(p=>String(p.id)===r.pid||p.name.toLowerCase().includes(search.value.toLowerCase())).sort((a,b)=>(order.get(String(a.id))??100)-(order.get(String(b.id))??100)||a.name.localeCompare(b.name))){const o=el('option',p.name);o.value=String(p.id);sel.append(o)}sel.value=r.pid};options();search.oninput=options;ok.type=ignore.type='checkbox';ok.checked=r.approved;ignore.checked=r.ignore;
   const label=(t,c)=>{const l=el('label',t+' ');l.append(c);return l};
   const changed=()=>{r.rank=rank.value;r.score=score.value;r.pid=sel.value;r.approved=false;r.suggested=false;ok.checked=false;summary()};rank.oninput=score.oninput=sel.onchange=changed;
-  ok.onchange=()=>{r.approved=ok.checked;summary()};ignore.onchange=()=>{r.ignore=ignore.checked;r.approved=false;ok.checked=false;card.style.opacity=r.ignore?'.6':'1';summary()};
+  ok.onchange=()=>{r.approved=ok.checked;if($('importPendingOnly').checked)render();else summary()};ignore.onchange=()=>{r.ignore=ignore.checked;r.approved=false;ok.checked=false;card.style.opacity=r.ignore?'.6':'1';if($('importPendingOnly').checked)render();else summary()};
   bar.append(label('Rank',rank),label('Score',score),search,sel,label('Approved',ok),label('Ignore',ignore));card.append(bar);root.append(card);
  }
  summary();
@@ -72,6 +76,8 @@ $('importLoad').onclick=async()=>{
    const m=match(r,ps,aliases),rank=short(r.rank),score=short(r.verified_score),warn=Array.isArray(r.warnings)?r.warnings.slice(0,20).map(short):['Missing OCR warnings metadata'];if(!validImage(r.image))warn.push('Original row image missing — compare with source manually');
    return {file:short(r.file),row:short(r.row),name:short(r.name),paddle_name:short(r.paddle_name),paddle_rank:short(r.paddle_rank),paddle_score:short(r.paddle_score),image:r.image,ocrRank:rank,ocrScore:short(r.score),warnings:warn,...m,rank,score,approved:false,ignore:false,suggested:m.suggested&&rank===r.paddle_rank&&digits(rank,1,10000)&&Number(r.paddle_rank_confidence)>=.9&&digits(score,0,999999999999)&&score===r.score&&r.score===r.paddle_score&&Number(r.paddle_confidence)>=.9&&!warn.length};
   });
+  rows.sort((a,b)=>(digits(a.rank,1,10000)?Number(a.rank):Infinity)-(digits(b.rank,1,10000)?Number(b.rank):Infinity));
+  $('importPendingOnly').checked=false;
   batch={team,date,week,rows,issues:Array.isArray(x.issues)?x.issues.slice(0,500).map(short):['Missing scan issues metadata'],original:Object.fromEntries(ps.map(p=>[String(p.id),score(p.id,week)]))};
   $('importTeam').value=team;$('importDate').value=date;$('importTeam').disabled=$('importDate').disabled=true;$('importOverwrite').checked=$('importPartial').checked=false;render();
  }catch(e){status(e.message)}
