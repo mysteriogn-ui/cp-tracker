@@ -1,6 +1,26 @@
 'use strict';
 (()=>{
-let batch=null, epoch=0;
+let batch=null, epoch=0, account=null, learned=[], queue=Promise.resolve();
+// Local IndexedDB keeps large screenshot batches outside localStorage quotas.
+function dbOp(mode,fn){return new Promise((resolve,reject)=>{const req=indexedDB.open('cp-activity-review-v342',1);req.onupgradeneeded=()=>req.result.createObjectStore('records');req.onerror=()=>reject(req.error);req.onsuccess=()=>{const db=req.result;try{const tx=db.transaction('records',mode),result=fn(tx.objectStore('records'));tx.oncomplete=()=>{db.close();resolve(result.result)};tx.onerror=tx.onabort=()=>{db.close();reject(tx.error||Error('Local storage failed'))}}catch(e){db.close();reject(e)}}})}
+const get=k=>dbOp('readonly',s=>s.get(k));
+const put=(k,v)=>dbOp('readwrite',s=>s.put(v,k));
+const del=k=>dbOp('readwrite',s=>s.delete(k));
+const storageStatus=s=>$('importStorageStatus').textContent=s;
+async function accountKey(){if(demo)return 'demo';const {data:{session}}=await client.auth.getSession();if(!session?.user?.id)throw Error('Sign in to restore local drafts');return session.user.id;}
+function enqueue(fn){const job=queue.then(fn);queue=job.catch(()=>{});return job;}
+function saveDraft(){if(!batch||!account)return;const k=account, data=structuredClone(batch);enqueue(()=>put(k+':draft',data)).then(()=>{if(account===k&&batch)storageStatus('Draft saved on this browser')},()=>{if(account===k)storageStatus('Draft not saved — local storage unavailable')});}
+function identityKey(r){const a=short(r.name).normalize('NFKC').trim(),b=short(r.paddle_name).normalize('NFKC').trim();return a&&b?JSON.stringify([a,b]):'';}
+function learnFrom(b,rs,prior){const list=prior.map(x=>({...x}));for(const r of rs){if(!r.manual||!validImage(r.image)||!r.identityKey)continue;const key=r.identityKey;const same=list.filter(x=>x.team===b.team&&x.key===key);if(same.some(x=>x.pid!==r.pid)){for(const x of same)x.conflict=true;continue;}if(!same.length)list.push({team:b.team,key,pid:r.pid,avatar:r.avatar,conflict:false});}return list.slice(-5000);}
+function learnedMatch(r,ps,team,aliases,m){const key=identityKey(r);if(!key)return m;const hits=learned.filter(x=>x.team===team&&x.key===key);if(hits.length!==1||hits[0].conflict)return m;const h=hits[0],p=ps.find(p=>String(p.id)===h.pid);if(!p||m.suggested&&m.pid!==h.pid)return m;
+ // A remembered pair is a suggestion only when current registry evidence conflicts or is ambiguous.
+ const variants=[r.name,r.paddle_name].flatMap(v=>short(v).split(' / ')).map(clan).filter(Boolean);
+ const conflicts=ps.some(q=>String(q.id)!==h.pid&&[q.name,...aliases.filter(a=>String(a.player_id)===String(q.id)).map(a=>a.alias_key)].some(n=>variants.includes(clan(n))));
+ const stale=aliases.some(a=>!ps.some(q=>String(q.id)===String(a.player_id))&&variants.includes(clan(a.alias_key)));
+ if(conflicts||stale)return m;
+ const avatar=short(r.avatar_hash);const avatarOK=/^[01]{64}$/.test(avatar)&&avatar===h.avatar;
+ return {...m,pid:h.pid,suggested:m.suggested||avatarOK,learned:true,suggestions:[{id:h.pid,name:p.name,rating:100},...m.suggestions.filter(x=>x.id!==h.pid)].slice(0,5)};}
+
 const norm=s=>String(s??'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
 const clan=s=>norm(s).replace(/^(神聖的|神圣的)|(神聖的|神圣的)$/g,'');
 const confusable=s=>clan(s).replace(/[i1]/g,'l').replace(/[0q]/g,'o');
@@ -38,7 +58,7 @@ function numerical(r,all){
  if(!scoreOK&&digits(r.paddle_score,0,999999999999)&&r.paddle_score===r.opencv_score&&Number(r.paddle_confidence)>=.9)proposedScore=r.paddle_score;
  return {rank:proposedRank,score:proposedScore,rankOK,scoreOK};
 }
-function clear(){epoch++;batch=null;$('importRows').replaceChildren();$('importWarnings').textContent='';$('importFile').value='';$('importOverwrite').checked=false;$('importPartial').checked=false;$('importPendingOnly').checked=false;$('importTeam').disabled=$('importDate').disabled=false;status('');}
+function clear(){epoch++;batch=null;account=null;learned=[];storageStatus('');$('importRestore').disabled=$('importForget').disabled=false;$('importRows').replaceChildren();$('importWarnings').textContent='';$('importFile').value='';$('importOverwrite').checked=false;$('importPartial').checked=false;$('importPendingOnly').checked=false;$('importTeam').disabled=$('importDate').disabled=false;status('');}
 window.activityImportClear=clear;
 window.activityImportAccess=()=>{$('importTab').hidden=!admin;if(!admin&&batch)clear();if(!admin&&activeTab==='import')$('importPanel').hidden=true;};
 $('importDate').value=addDays(reportingKey(),5);
@@ -52,7 +72,7 @@ function warnings(){
  const missing=pool().filter(p=>!ids.has(String(p.id)));if(missing.length)out.push('Missing roster players (unchanged): '+missing.map(p=>p.name).join(', '));
  return out;
 }
-function summary(){if(!batch)return;const live=batch.rows.filter(r=>!r.ignore);status(`${batch.team} · report ${batch.date} · ${live.filter(r=>r.approved).length}/${live.length} approved · ${live.filter(r=>!r.approved).length} pending · ${batch.rows.length-live.length} ignored`);$('importWarnings').textContent=warnings().join('\n');}
+function summary(){if(!batch)return;$('importRestore').disabled=$('importForget').disabled=true;const live=batch.rows.filter(r=>!r.ignore);status(`${batch.team} · report ${batch.date} · ${live.filter(r=>r.approved).length}/${live.length} approved · ${live.filter(r=>!r.approved).length} pending · ${batch.rows.length-live.length} ignored`);$('importWarnings').textContent=warnings().join('\n');saveDraft();}
 function stickyOffset(){const bar=document.querySelector('.weekbar');$('importActions').style.setProperty('--import-sticky-top',bar?`${bar.offsetHeight}px`:'0px');}
 window.addEventListener('resize',stickyOffset);
 $('importPendingOnly').onchange=()=>render();
@@ -64,17 +84,20 @@ function render(){stickyOffset();
   const img=el('img');if(validImage(r.image)){img.src='data:image/png;base64,'+r.image;img.style.cssText='display:block;width:100%;max-width:1000px';img.alt='Original OCR row';card.append(img)}
   card.append(el('p',`${r.file} · row ${r.row} · Tesseract: ${r.name} · Paddle: ${r.paddle_name||'?'}`),el('small',`Rank readings: ${r.ocrRank||'?'} / ${r.paddle_rank||'?'} · Score readings: ${r.ocrScore||'?'} / ${r.paddle_score||'?'} · OpenCV: ${r.opencv_score||'?'} · ${r.warnings.join(' · ')}`,'muted'));
   if(r.blockers.length)card.append(el('p',r.blockers.join(' · '),'warn'));
+  if(r.learned)card.append(el('p','Previously confirmed identity — verify if appearance changed','muted'));
   if(r.suggestions.length)card.append(el('p','Suggested: '+r.suggestions.map(p=>`${p.name} (${p.rating})`).join(' · '),'muted'));
   const bar=el('div',undefined,'toolbar');const rank=el('input'),score=el('input'),sel=el('select'),search=el('input'),ok=el('input'),ignore=el('input');rank.type=score.type='number';rank.min='1';rank.max='10000';score.min='0';score.max='999999999999';rank.step=score.step='1';rank.value=r.rank;score.value=r.score;rank.style.width=score.style.width='100px';search.placeholder='Search player';
   const options=()=>{sel.replaceChildren();const blank=el('option','Choose player');blank.value='';sel.append(blank);const order=new Map(r.suggestions.map((s,i)=>[s.id,i]));for(const p of pool().filter(p=>String(p.id)===r.pid||p.name.toLowerCase().includes(search.value.toLowerCase())).sort((a,b)=>(order.get(String(a.id))??100)-(order.get(String(b.id))??100)||a.name.localeCompare(b.name))){const o=el('option',p.name);o.value=String(p.id);sel.append(o)}sel.value=r.pid};options();search.oninput=options;ok.type=ignore.type='checkbox';ok.checked=r.approved;ignore.checked=r.ignore;
   const label=(t,c)=>{const l=el('label',t+' ');l.append(c);return l};
-  const changed=()=>{r.rank=rank.value;r.score=score.value;r.pid=sel.value;r.approved=false;r.suggested=false;ok.checked=false;summary()};rank.oninput=score.oninput=sel.onchange=changed;
-  ok.onchange=()=>{r.approved=ok.checked;if($('importPendingOnly').checked)render();else summary()};ignore.onchange=()=>{r.ignore=ignore.checked;r.approved=false;ok.checked=false;card.style.opacity=r.ignore?'.6':'1';if($('importPendingOnly').checked)render();else summary()};
+  const changed=()=>{r.rank=rank.value;r.score=score.value;r.pid=sel.value;r.approved=false;r.manual=false;r.suggested=false;ok.checked=false;summary()};rank.oninput=score.oninput=sel.onchange=changed;
+  ok.onchange=()=>{r.approved=ok.checked;r.manual=ok.checked;if($('importPendingOnly').checked)render();else summary()};ignore.onchange=()=>{r.ignore=ignore.checked;r.approved=false;r.manual=false;ok.checked=false;card.style.opacity=r.ignore?'.6':'1';if($('importPendingOnly').checked)render();else summary()};
   bar.append(label('Rank',rank),label('Score',score),search,sel,label('Approved',ok),label('Ignore',ignore));card.append(bar);root.append(card);
  }
  summary();
 }
-$('importClear').onclick=()=>{if(!busy&&confirm('Discard this local review?'))clear()};
+$('importClear').onclick=async()=>{if(!admin||busy||!confirm('Discard this local review?'))return;busy=true;const gen=generation;try{const k=await accountKey();await enqueue(()=>del(k+':draft'));if(gen===generation)clear()}catch(e){storageStatus(e.message)}finally{busy=false}};
+$('importRestore').onclick=async()=>{if(!admin||busy||batch)return;const token=++epoch,gen=generation;try{const k=await accountKey();await queue;const b=await get(k+':draft');if(token!==epoch||gen!==generation||!admin)return;if(!b)return storageStatus('No saved draft in this browser');if(!['divinity','wannabe_whales'].includes(b.team)||!Array.isArray(b.rows)||!b.rows.length||b.rows.length>500||b.week!==monday(new Date(b.date+'T12:00:00Z'))||b.date>addDays(reportingKey(),5))throw Error('Invalid saved draft');const ps=players.filter(p=>p.team===b.team);for(const r of b.rows){if(!ps.some(p=>String(p.id)===r.pid)||score(r.pid,b.week)!==b.original[r.pid]){r.approved=false;r.manual=false;r.suggested=false;r.blockers.push('Roster or saved score changed — recheck');}}account=k;batch=b;$('importTeam').value=b.team;$('importDate').value=b.date;$('importTeam').disabled=$('importDate').disabled=true;$('importOverwrite').checked=$('importPartial').checked=false;render();storageStatus('Draft restored — original score snapshot retained; changed scores may require a fresh import.')}catch(e){storageStatus(e.message)}};
+$('importForget').onclick=async()=>{if(!admin||busy||batch||!confirm('Forget all learned identities on this browser?'))return;try{const k=await accountKey();await enqueue(()=>del(k+':learned'));learned=[];storageStatus('Learned identities cleared')}catch(e){storageStatus(e.message)}};
 $('importLoad').onclick=async()=>{
  if(!admin||busy)return;if(batch&&!confirm('Replace the current review? Unsaved approvals will be lost.'))return;
  const f=$('importFile').files[0],team=$('importTeam').value,date=$('importDate').value;
@@ -84,14 +107,15 @@ $('importLoad').onclick=async()=>{
   const x=JSON.parse(await f.text());if(!Array.isArray(x.rows)||!x.rows.length||x.rows.length>500||x.rows.some(r=>!r||typeof r!=='object'||Array.isArray(r)))throw Error('Invalid import file');
   const aliases=demo?[]:(await api('import_aliases',{team})).aliases;
   if(!Array.isArray(aliases))throw Error('Alias lookup unavailable');if(token!==epoch||gen!==generation||!admin)return;
+  const k=await accountKey();let history=[];try{await queue;history=await get(k+':learned')||[];if(!batch&&await get(k+':draft')&&!confirm('Replace the saved draft in this browser? Use Restore saved draft to recover it instead.'))return}catch(e){storageStatus('Local storage unavailable — review remains temporary');}if(token!==epoch||gen!==generation||!admin)return;account=k;learned=Array.isArray(history)?history:[];
   const ps=players.filter(p=>p.team===team),week=monday(new Date(date+'T12:00:00Z'));
   const rows=x.rows.map(r=>{
-   const m=match(r,ps,aliases),n=numerical(r,x.rows),warn=Array.isArray(r.warnings)?r.warnings.slice(0,20).map(short):['Missing OCR warnings metadata'];if(!validImage(r.image))warn.push('Original row image missing — compare with source manually');
+   const m=learnedMatch(r,ps,team,aliases,match(r,ps,aliases)),n=numerical(r,x.rows),warn=Array.isArray(r.warnings)?r.warnings.slice(0,20).map(short):['Missing OCR warnings metadata'];if(!validImage(r.image))warn.push('Original row image missing — compare with source manually');
    const blockers=warn.filter(w=>!(w==='Name readings differ'&&m.suggested));
    if(!m.suggested)blockers.push('Identity needs confirmation');
    if(!n.rankOK)blockers.push('Rank needs confirmation'+(n.rank!==r.rank?' — suggested '+n.rank:''));
    if(!n.scoreOK)blockers.push('Score needs confirmation'+(n.score?' — suggested '+n.score:''));
-   return {file:short(r.file),row:short(r.row),name:short(r.name),paddle_name:short(r.paddle_name),paddle_rank:short(r.paddle_rank),paddle_score:short(r.paddle_score),opencv_score:short(r.opencv_score),image:r.image,ocrRank:short(r.rank),ocrScore:short(r.score),warnings:warn,blockers,...m,rank:n.rank,score:n.score,approved:false,ignore:false,suggested:m.suggested&&n.rankOK&&n.scoreOK&&!blockers.length};
+   return {identityKey:identityKey(r),avatar:short(r.avatar_hash),manual:false,file:short(r.file),row:short(r.row),name:short(r.name),paddle_name:short(r.paddle_name),paddle_rank:short(r.paddle_rank),paddle_score:short(r.paddle_score),opencv_score:short(r.opencv_score),image:r.image,ocrRank:short(r.rank),ocrScore:short(r.score),warnings:warn,blockers,...m,rank:n.rank,score:n.score,approved:false,ignore:false,suggested:m.suggested&&n.rankOK&&n.scoreOK&&!blockers.length};
   });
   rows.sort((a,b)=>(digits(a.rank,1,10000)?Number(a.rank):Infinity)-(digits(b.rank,1,10000)?Number(b.rank):Infinity));
   $('importPendingOnly').checked=false;
@@ -107,8 +131,8 @@ $('importPublish').onclick=async()=>{
  const writes=rs.map(r=>({player_id:r.pid,week_start:b.week,activity:Number(r.score)})),expected=Object.fromEntries(ids.map(id=>[id,b.original[id]])),overwrite=$('importOverwrite').checked;
  const changes=writes.filter(r=>expected[r.player_id]!==null&&expected[r.player_id]!==r.activity);if(changes.length&&!overwrite)return status('Existing scores differ. Enable overwrite only if intentional.');
  if(!confirm(`Publish ${writes.length} scores for ${b.team}, report ${b.date}? ${changes.length} existing scores change. Confirm the screenshots belong to this organisation and report. Missing players remain unchanged.\n`+writes.map(r=>`${pool().find(p=>String(p.id)===r.player_id).name}: ${expected[r.player_id]??'unrecorded'} → ${r.activity}`).join('\n')))return;
- if(demo)return status('Demo: no database write.');busy=true;const gen=generation;
- try{await api('import_publish',{team:b.team,week:b.week,writes,deletes:[],expected,overwrite});if(gen!==generation)return;clear();await refresh();if(gen===generation)status('Published successfully.');}catch(e){if(gen===generation)status('Publication failed: '+e.message+' — reload and review before retrying.')}finally{busy=false}
+ if(demo)return status('Demo: no database write.');busy=true;const gen=generation,k=account,confirmed=structuredClone(rs);$('importRows').inert=$('importActions').inert=true;
+ try{await api('import_publish',{team:b.team,week:b.week,writes,deletes:[],expected,overwrite});let localError=false;try{if(k)await enqueue(async()=>{const prior=await get(k+':learned')||[];await put(k+':learned',learnFrom(b,confirmed,prior));await del(k+':draft')})}catch(e){localError=true}if(gen!==generation)return;clear();await refresh();if(gen===generation)status('Published successfully.'+(localError?' Local draft or identity storage could not be updated.':''));}catch(e){if(gen===generation)status('Publication failed: '+e.message+' — reload and review before retrying.')}finally{busy=false;$('importRows').inert=$('importActions').inert=false}
 };
 window.activityImportAccess();
 })();
