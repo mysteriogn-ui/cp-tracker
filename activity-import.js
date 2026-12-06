@@ -98,13 +98,29 @@ function render(){stickyOffset();
 $('importClear').onclick=async()=>{if(!admin||busy||!confirm('Discard this local review?'))return;busy=true;const gen=generation;try{const k=await accountKey();await enqueue(()=>del(k+':draft'));if(gen===generation)clear()}catch(e){storageStatus(e.message)}finally{busy=false}};
 $('importRestore').onclick=async()=>{if(!admin||busy||batch)return;const token=++epoch,gen=generation;try{const k=await accountKey();await queue;const b=await get(k+':draft');if(token!==epoch||gen!==generation||!admin)return;if(!b)return storageStatus('No saved draft in this browser');if(!['divinity','wannabe_whales'].includes(b.team)||!Array.isArray(b.rows)||!b.rows.length||b.rows.length>500||b.week!==monday(new Date(b.date+'T12:00:00Z'))||b.date>addDays(reportingKey(),5))throw Error('Invalid saved draft');const ps=players.filter(p=>p.team===b.team);for(const r of b.rows){if(!ps.some(p=>String(p.id)===r.pid)||score(r.pid,b.week)!==b.original[r.pid]){r.approved=false;r.manual=false;r.suggested=false;r.blockers.push('Roster or saved score changed — recheck');}}account=k;batch=b;$('importTeam').value=b.team;$('importDate').value=b.date;$('importTeam').disabled=$('importDate').disabled=true;$('importOverwrite').checked=$('importPartial').checked=false;render();storageStatus('Draft restored — original score snapshot retained; changed scores may require a fresh import.')}catch(e){storageStatus(e.message)}};
 $('importForget').onclick=async()=>{if(!admin||busy||batch||!confirm('Forget all learned identities on this browser?'))return;try{const k=await accountKey();await enqueue(()=>del(k+':learned'));learned=[];storageStatus('Learned identities cleared')}catch(e){storageStatus(e.message)}};
-$('importLoad').onclick=async()=>{
+async function discordImport(team,date,token,gen){
+ if(demo)throw Error('Discord synchronisation is unavailable in demo mode.');
+ const week=monday(new Date(date+'T12:00:00Z'));
+ const listing=await api('import_discord_list',{team,week});
+ if(!Array.isArray(listing.items)||!listing.items.length)throw Error('No synchronised screenshots for this organisation and report. Check the Discord bot reply.');
+ const rows=[],issues=[];let size=0;
+ for(const [i,item] of listing.items.entries()){
+  if(token!==epoch||gen!==generation||!admin)throw Error('Import cancelled');
+  status(`Loading Discord screenshots ${i+1}/${listing.items.length}…`);
+  const part=await api('import_discord_get',{team,week,hash:item.hash});
+  if(!Array.isArray(part.rows)||!part.rows.length||!Array.isArray(part.issues))throw Error('Invalid synced screenshot; no review loaded.');
+  size+=JSON.stringify(part).length;if(size>25e6||rows.length+part.rows.length>500)throw Error('Discord batch exceeds review limits; use smaller manual batches.');
+  rows.push(...part.rows);issues.push(...part.issues);
+ }
+ return {rows,issues};
+}
+async function loadImport(fromDiscord=false){
  if(!admin||busy)return;if(batch&&!confirm('Replace the current review? Unsaved approvals will be lost.'))return;
  const f=$('importFile').files[0],team=$('importTeam').value,date=$('importDate').value;
- if(!f||f.size>35e6||!['divinity','wannabe_whales'].includes(team)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||new Date(date+'T12:00:00Z').getUTCDay()!==6||date<'2026-12-05'||date>addDays(reportingKey(),5))return status('Select an import file (max 35 MB) and a completed Saturday report, 5 Dec 2026 or later.');
+ if((!fromDiscord&&(!f||f.size>35e6))||!['divinity','wannabe_whales'].includes(team)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||new Date(date+'T12:00:00Z').getUTCDay()!==6||date<'2026-12-05'||date>addDays(reportingKey(),5))return status('Select an import file (max 35 MB) and a completed Saturday report, 5 Dec 2026 or later.');
  const token=++epoch,gen=generation;
  try{
-  const x=JSON.parse(await f.text());if(!Array.isArray(x.rows)||!x.rows.length||x.rows.length>500||x.rows.some(r=>!r||typeof r!=='object'||Array.isArray(r)))throw Error('Invalid import file');
+  const x=fromDiscord?await discordImport(team,date,token,gen):JSON.parse(await f.text());if(!Array.isArray(x.rows)||!x.rows.length||x.rows.length>500||x.rows.some(r=>!r||typeof r!=='object'||Array.isArray(r)))throw Error('Invalid import file');
   const aliases=demo?[]:(await api('import_aliases',{team})).aliases;
   if(!Array.isArray(aliases))throw Error('Alias lookup unavailable');if(token!==epoch||gen!==generation||!admin)return;
   const k=await accountKey();let history=[];try{await queue;history=await get(k+':learned')||[];if(!batch&&await get(k+':draft')&&!confirm('Replace the saved draft in this browser? Use Restore saved draft to recover it instead.'))return}catch(e){storageStatus('Local storage unavailable — review remains temporary');}if(token!==epoch||gen!==generation||!admin)return;account=k;learned=Array.isArray(history)?history:[];
@@ -121,8 +137,10 @@ $('importLoad').onclick=async()=>{
   $('importPendingOnly').checked=false;
   batch={team,date,week,rows,issues:Array.isArray(x.issues)?x.issues.slice(0,500).map(short):['Missing scan issues metadata'],original:Object.fromEntries(ps.map(p=>[String(p.id),score(p.id,week)]))};
   $('importTeam').value=team;$('importDate').value=date;$('importTeam').disabled=$('importDate').disabled=true;$('importOverwrite').checked=$('importPartial').checked=false;render();
- }catch(e){status(e.message)}
-};
+ }catch(e){if(token===epoch&&gen===generation)status(e.message)}
+}
+$('importLoad').onclick=()=>loadImport(false);
+$('importDiscord').onclick=()=>loadImport(true);
 $('importApprove').onclick=()=>{if(!batch||busy||!admin)return;const dupRank=new Set(),dupId=new Set(),ranks=new Set(),ids=new Set();for(const r of batch.rows.filter(r=>!r.ignore)){const n=Number(r.rank);if(ranks.has(n))dupRank.add(n);ranks.add(n);if(r.pid&&ids.has(r.pid))dupId.add(r.pid);if(r.pid)ids.add(r.pid)}for(const r of batch.rows)if(r.suggested&&!r.ignore&&!dupRank.has(Number(r.rank))&&!dupId.has(r.pid))r.approved=true;render()};
 $('importPublish').onclick=async()=>{
  if(!batch||busy||!admin)return;const b=batch,rs=b.rows.filter(r=>!r.ignore),ids=rs.map(r=>r.pid),ranks=rs.map(r=>Number(r.rank)),valid=new Set(pool().map(p=>String(p.id)));
