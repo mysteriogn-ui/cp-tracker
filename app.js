@@ -12,10 +12,10 @@ let activity=[], admin=false, editing=null, busy=false, generation=0;
 function monday(date=new Date()){const d=new Date(date);d.setUTCDate(d.getUTCDate()-(d.getUTCDay()+6)%7);return d.toISOString().slice(0,10)}
 const ACTIVITY_CUTOVER='2026-11-30';
 function ukParts(t){return Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'}).formatToParts(new Date(t)).map(x=>[x.type,x.value]))}
-function reportingKey(t=Date.now()){const p=ukParts(t),d=new Date(`${p.year}-${p.month}-${p.day}T12:00:00Z`);const back=(d.getUTCDay()+1)%7;d.setUTCDate(d.getUTCDate()-back-(back===0&&Number(p.hour)<13?7:0)-5);return d.toISOString().slice(0,10)}
-function reportEnd(w){const sat=addDays(w,5),utc=Date.parse(sat+'T13:00:00Z'),offset=Number(ukParts(utc).hour)-13;return utc-offset*3600000}
+function reportingKey(t=Date.now()){const p=ukParts(t),d=new Date(`${p.year}-${p.month}-${p.day}T12:00:00Z`);const back=(d.getUTCDay()+1)%7;d.setUTCDate(d.getUTCDate()-back-(back===0&&Number(p.hour)<10?7:0)-5);return d.toISOString().slice(0,10)}
+function reportEnd(w){const sat=addDays(w,5),utc=Date.parse(sat+'T10:00:00Z'),offset=Number(ukParts(utc).hour)-10;return utc-offset*3600000}
 function activityCutoff(w){return w<ACTIVITY_CUTOVER?Date.parse(weekOffset(w,1)+'T00:00:00Z')-1:reportEnd(w)-1}
-function reportLabel(w){return w<ACTIVITY_CUTOVER?'Legacy week '+w+' (Monday–Sunday)':dateLabel(addDays(w,-2))+' 13:00 – '+dateLabel(addDays(w,5))+' 13:00 UK · report '+addDays(w,5)}
+function reportLabel(w){return w<ACTIVITY_CUTOVER?'Legacy week '+w+' (Monday–Sunday)':dateLabel(addDays(w,-2))+' 10:00 – '+dateLabel(addDays(w,5))+' 10:00 UK · report '+addDays(w,5)}
 let regularSelection=reportingKey(),annihilationSelection=monday(),lastReportingKey=regularSelection;
 function displayWeek(k){return activeTab!=='annihilation'&&k>=ACTIVITY_CUTOVER?addDays(k,5):k}
 function setWeek(k){$('week').value=displayWeek(k);$('weekInputLabel').textContent=activeTab==='annihilation'?'Week beginning (Monday)':'Activity report date (Saturday)';$('week').step=activeTab==='annihilation'?'7':'1'}
