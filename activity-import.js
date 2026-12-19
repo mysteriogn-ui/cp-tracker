@@ -61,7 +61,20 @@ function numerical(r,all){
 function clear(){epoch++;batch=null;account=null;learned=[];storageStatus('');$('importRestore').disabled=$('importForget').disabled=false;$('importRows').replaceChildren();$('importWarnings').textContent='';$('importFile').value='';$('importOverwrite').checked=false;$('importPartial').checked=false;$('importPendingOnly').checked=false;$('importTeam').disabled=$('importDate').disabled=false;status('');}
 window.activityImportClear=clear;
 window.activityImportAccess=()=>{$('importTab').hidden=!admin;if(!admin&&batch)clear();if(!admin&&activeTab==='import')$('importPanel').hidden=true;};
-$('importDate').value=addDays(reportingKey(),5);
+let lastImportReport=addDays(reportingKey(),5), importDateManual=false;
+$('importDate').value=lastImportReport;
+$('importDate').addEventListener('change',()=>{importDateManual=$('importDate').value!==addDays(reportingKey(),5)});
+function updateImportClock(){
+ const now=Date.now(), parts=ukParts(now), today=`${parts.year}-${parts.month}-${parts.day}`, report=addDays(reportingKey(now),5);
+ const open=new Date(today+'T12:00:00Z').getUTCDay()===6&&Number(parts.hour)>=10;
+ const next=open?report:addDays(report,7);
+ const notice=$('importUploadSchedule');
+ if(notice){const message=open?'Normal Discord uploads: OPEN until midnight UK · report '+report:'Normal Discord uploads: CLOSED · next opening '+next+' at 10:00 UK';if(notice.textContent!==message)notice.textContent=message;notice.className=open?'good':'muted';}
+ if(!batch&&!busy&&!importDateManual&&!$('importFile').files.length&&$('importDate').value===lastImportReport){$('importDate').value=report;lastImportReport=report;}
+}
+updateImportClock();
+setInterval(updateImportClock,15000);
+window.addEventListener('focus',updateImportClock);
 function warnings(){
  if(!batch)return [];const out=[...batch.issues],rows=batch.rows.filter(r=>!r.ignore),ranks=new Map(),ids=new Map();
  for(const r of rows){if(!digits(r.rank,1,10000))out.push('Invalid rank');else{const n=Number(r.rank);ranks.set(n,(ranks.get(n)||0)+1)}if(r.pid)ids.set(r.pid,(ids.get(r.pid)||0)+1)}
